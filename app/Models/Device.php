@@ -221,6 +221,11 @@ class Device extends Model
         return $this->hasMany(NetworkInterface::class);
     }
 
+    public function outages(): HasMany
+    {
+        return $this->hasMany(Outage::class);
+    }
+
     /** Disks / memory entries as of the last metrics poll (device page). */
     public function storages(): HasMany
     {
