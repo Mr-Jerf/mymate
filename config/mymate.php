@@ -50,6 +50,11 @@ return [
         'fail_threshold' => max(1, (int) env('MYMATE_PING_FAIL_THRESHOLD', 3)),
     ],
 
+    // Delay before a raw device outage becomes a customer-facing incident.
+    'status' => [
+        'incident_delay_minutes' => max(1, (int) env('MYMATE_STATUS_INCIDENT_DELAY_MINUTES', 5)),
+    ],
+
     // Live MTR traces (the device inspector's Trace button).
     'trace' => [
         // Path to the mtr binary. Null = auto-detect (common bin/sbin locations, then PATH).
@@ -86,18 +91,6 @@ return [
             // How long (minutes) to cache a lookup. bgp.tools ask that their data not be hammered;
             // the same IP/ASN rarely changes AS within an hour.
             'cache_minutes' => (int) env('MYMATE_TOOLS_BGP_CACHE_MINUTES', 60),
-        ],
-        // DNS lookup (FR-44): seconds to wait for each answer from the resolver.
-        'dns' => [
-            'timeout' => (float) env('MYMATE_TOOLS_DNS_TIMEOUT', 3),
-        ],
-        // WHOIS / RDAP lookup (FR-44): seconds to wait for IANA, a registry or a WHOIS server.
-        'whois' => [
-            'timeout' => (int) env('MYMATE_TOOLS_WHOIS_TIMEOUT', 8),
-        ],
-        // NTP check (FR-44): seconds to wait for each of the 3 samples.
-        'ntp' => [
-            'timeout' => (float) env('MYMATE_TOOLS_NTP_TIMEOUT', 2),
         ],
     ],
 
@@ -216,34 +209,6 @@ return [
         'default_speed_mbps' => (int) env('MYMATE_LINK_DEFAULT_SPEED_MBPS', 1000),
     ],
 
-    // Reading a device's neighbour and MAC tables after discovery (#85, #106), in its own job on
-    // the `poll` queue (ReadNeighborsJob). The bridge forwarding table and the ARP cache get a
-    // longer SNMP timeout than polling: a MikroTik CCR2004 or RB5009 takes about 9s to start
-    // answering the bridge table, so polling's 1s gave up every time (#121). LLDP and CDP keep
-    // polling's timeout. No new walk starts after `budget` seconds; the job's own timeout is that
-    // plus one failed slow walk (timeout x (retries + 1)) plus 10s, 85s with these defaults, and
-    // must stay under the redis queue's retry_after (90s, config/queue.php).
-    'neighbors' => [
-        'mac_timeout' => (int) env('MYMATE_NEIGHBORS_MAC_TIMEOUT', 15), // seconds
-        'mac_retries' => (int) env('MYMATE_NEIGHBORS_MAC_RETRIES', 1),
-        'budget' => (int) env('MYMATE_NEIGHBORS_BUDGET', 45), // seconds
-    ],
-
-    // Site-to-site backhaul liveness (GitHub #94). A link's state is derived from its bound
-    // interfaces; `role` on the link says where the circuit is *supposed* to be, these numbers
-    // decide when the map says it isn't there any more.
-    'site_links' => [
-        'liveness' => [
-            // Poll intervals without a fresh sample before the link reads `unknown` (not `up`).
-            // Never less than poll.counter_stale_window plus one interval.
-            'stale_after' => (int) env('MYMATE_SITE_LINK_STALE_AFTER', 3),
-            // Either direction at or above this % of capacity reads `degraded` (amber, not red).
-            'degraded_util' => (float) env('MYMATE_SITE_LINK_DEGRADED_UTIL', 85),
-            // Per-second error rate (in or out) at either end that also reads `degraded`.
-            'degraded_errors_per_s' => (float) env('MYMATE_SITE_LINK_DEGRADED_ERRORS', 5),
-        ],
-    ],
-
     // Geographic map overlay (GitHub #11). Raster tiles are loaded straight from the tile
     // provider by the browser, so its host is added to the CSP img-src (SecurityHeaders).
     'map' => [
@@ -258,41 +223,12 @@ return [
         'geocoder_url' => env('MYMATE_MAP_GEOCODER_URL', 'https://nominatim.openstreetmap.org/search'),
         // Custom background image per logical map (GitHub #37): max upload size (KB) and the
         // largest side (px) we'll accept, so a 30k-pixel scan can't stall every browser that opens it.
-        // This is the largest ordinary upload, and the shipped nginx configs size their default
-        // client_max_body_size (20m) for it: raise that too if you raise this past ~19 MB.
         'background_max_kb' => (int) env('MYMATE_MAP_BACKGROUND_MAX_KB', 10240),
         'background_max_px' => (int) env('MYMATE_MAP_BACKGROUND_MAX_PX', 16384),
         // The image library (device icons, pictures on maps, GitHub #53): smaller limits, these
         // are icons and logos.
         'image_max_kb' => (int) env('MYMATE_MAP_IMAGE_MAX_KB', 2048),
         'image_max_px' => (int) env('MYMATE_MAP_IMAGE_MAX_PX', 4096),
-        // Inter-map portals (the cards for links that lead to a device on another map). Every map
-        // page opens with this: "hidden" or "false" hides them, anything else shows them. A stopgap
-        // until there's a Settings page entry for it.
-        // (env() hands back a real false for "false", hence the === false checks.)
-        'portals_default' => (($v = env('MYMATE_MAP_PORTALS_DEFAULT', 'shown')) === false
-            || in_array(strtolower(trim((string) $v)), ['hidden', 'false'], true)) ? 'hidden' : 'shown',
-        // Whether the map toolbar offers the show/hide portals toggle. Off ("false", "0", "no",
-        // "off") pins every user to the default above. The choice isn't remembered: a reload
-        // returns to the default.
-        'portals_toggle' => ! (($v = env('MYMATE_MAP_PORTALS_TOGGLE', true)) === false
-            || in_array(strtolower(trim((string) $v)), ['false', '0', 'no', 'off'], true)),
-    ],
-
-    // The Geo map page (/geo).
-    'geomap' => [
-        // How often the Geo page re-reads the whole device feed (seconds), as a backup to live
-        // updates: it catches what isn't broadcast (new or deleted devices, other people's pins
-        // and renames). 0 turns it off. Admin-editable (Settings > Geo map).
-        'refresh_interval' => (int) env('MYMATE_GEOMAP_REFRESH_INTERVAL', 180),
-        // How long a pin or cluster pulses when a device goes down or recovers live, in ms. Kept
-        // to 300-6000 (anything outside is pulled to the nearest end); 0 turns pulses off for
-        // everyone. Each browser's Pulse button can still turn them off for that browser.
-        'alert_pulse_ms' => (int) env('MYMATE_GEOMAP_ALERT_PULSE_MS', 2100),
-        // The closest the map zooms by itself: picking a device from search, clicking a cluster,
-        // going to coordinates. Devices still grouped at this zoom are fanned out instead of
-        // zooming further. Zooming by hand still goes to the map's limit (19). Kept to 10-19.
-        'auto_zoom_max' => (int) env('MYMATE_GEOMAP_AUTO_ZOOM_MAX', 16),
     ],
 
     // Public wallboard embedding (GitHub #15). Default origins allowed to frame /wall/{token} in an
@@ -320,18 +256,6 @@ return [
     'auth' => [
         'passkey_required' => (bool) env('MYMATE_PASSKEY_REQUIRED', false),
     ],
-
-    // Reverse proxies allowed to say who the client is (X-Forwarded-For): addresses or CIDR
-    // ranges, comma-separated. The client address drives the sign-in rate limit and the audit
-    // log, so the header is ignored from any other peer (App\Http\Middleware\
-    // IgnoreUntrustedForwardedFor). Loopback covers a Cloudflare Tunnel or a proxy on this box;
-    // a proxy on another host or in another container has to be listed, or every operator
-    // behind it shares its address. `*` trusts every peer (only safe when nothing but your
-    // proxy can reach this instance).
-    'trusted_proxies' => array_values(array_filter(array_map(
-        'trim',
-        explode(',', (string) env('MYMATE_TRUSTED_PROXIES', '127.0.0.1,::1')),
-    ))),
 
     // Default look of the custom graphs (App\Support\GraphSettings overrides this in-app; each
     // graph can override again in its own config.style). The palette is assigned to series in
@@ -506,18 +430,6 @@ return [
     // Kept above the keepalive so a single dropped ping doesn't flap the alert. Floor 60s.
     'agents' => [
         'offline_after' => (int) env('MYMATE_AGENT_OFFLINE_AFTER', 90),
-        // The most the hub accepts from an agent in ONE message, in MiB. An agent that sends more
-        // is disconnected (WebSocket close 1009, logged against the agent) and reconnects.
-        // Without a limit a single agent could have the hub buffer until the machine ran out of
-        // memory. An agent sends a whole poll result as one message - on a discovery pass that
-        // is every one of its devices' interface, neighbour, MAC and ARP tables - so this has to
-        // stay well above a real site's: a switch that sees 2000 hosts adds under 1 MiB, and the
-        // most a single device can add is about 15 MiB (a RouterOS bridge at the agent's own cap
-        // of 32768 hosts plus 32768 ARP entries). Handling a message briefly takes about eleven
-        // times its size in memory, so the default costs the hub up to ~370 MiB, which still fits
-        // the Docker image's 512M PHP limit; raise it for a very large site behind one agent only
-        // with the memory to match.
-        'max_message_mb' => (int) env('MYMATE_AGENT_MAX_MESSAGE_MB', 32),
         // Remote agent upgrades fetch the agent build matching this server from here ({version}
         // = e.g. v1.10.0). Point it at a mirror, or drop the binaries into
         // storage/app/agent-releases/<version>/<os>_<arch>/ by hand on an offline install.
@@ -577,21 +489,6 @@ return [
             // after an upgrade or downtime simply continues on the following runs.
             'budget' => (int) env('MYMATE_HISTORY_ROLLUP_BUDGET', 240),
         ],
-    ],
-
-    // Syslog receiver (FR-41, see SYSLOG.md). The `mymate:syslog` daemon reads these at start.
-    // 5514 so it never needs root; Docker publishes 514 to it, the .deb unit binds 514 itself.
-    'syslog' => [
-        'host' => env('MYMATE_SYSLOG_HOST', '0.0.0.0'),
-        'port' => (int) env('MYMATE_SYSLOG_PORT', 5514),
-        'tcp' => (bool) env('MYMATE_SYSLOG_TCP', true),
-        // Keep messages from senders that aren't a device (shown as unmatched, assignable).
-        'store_unmatched' => (bool) env('MYMATE_SYSLOG_STORE_UNMATCHED', true),
-        // Messages per second accepted; past it they're dropped and counted, so a flood can't
-        // swamp Postgres.
-        'max_rate' => (int) env('MYMATE_SYSLOG_MAX_RATE', 2000),
-        // Days kept. Operator-editable in Settings (syslog.retention_days); this is the default.
-        'retention_days' => (int) env('MYMATE_SYSLOG_RETENTION_DAYS', 30),
     ],
 
     // Command runs are template-only unless an administrator explicitly enables the

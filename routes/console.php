@@ -1,5 +1,7 @@
 <?php
 
+use App\Actions\Outages\PromotePendingOutages;
+use App\Actions\Outages\ResolveMonitoringIncidents;
 use App\Enums\AgentStatus;
 use App\Jobs\ManageHistoryPartitionsJob;
 use App\Models\Agent;
@@ -31,30 +33,11 @@ Schedule::command('mymate:history:rollup')->everyFiveMinutes()->name('history-ro
 // schedule takes effect without restarting the scheduler.
 Schedule::command('mymate:backup:run --scheduled')->hourly()->name('device-backups')->withoutOverlapping();
 
-// CMR controller: pull what the cmr-ctrl sidecar has paired into the review queue / device mirror.
-// A no-op until it's turned on in Settings. Its own process so a slow daemon never holds up the
-// scheduler; the HTTP calls are capped at mymate.cmr.timeout.
-Schedule::command('mymate:cmr:sync')->everyMinute()->name('cmr-sync')->withoutOverlapping(5)->runInBackground();
-
-// Host link suggestions (#106): match ARP-resolved MACs against the switches' forwarding tables,
-// which discovery refreshes every ~10 minutes. Cheap: a few indexed queries over those tables.
-Schedule::command('mymate:links:suggest-hosts')->everyTenMinutes()->name('host-link-suggestions')->withoutOverlapping(10);
-
 // Sweep cached RouterOS upgrade packages past the retention window (default 90 days).
 Schedule::command('mymate:routeros:prune-packages')->daily()->name('routeros-package-prune')->withoutOverlapping();
 
-// Dude imports: remove uploaded databases and the CSVs extracted from them (device logins and SNMP
-// communities in clear text) that outlived their run - a killed worker, a lost job, leftovers from
-// older versions. The job cleans up after itself; this is the net under it, so it runs often.
-Schedule::command('mymate:imports:prune')->hourly()->name('import-file-prune')->withoutOverlapping();
-
-// Reconcile targets abandoned by a worker timeout. The target claim is durable, so this keeps a
-// killed worker from leaving a run permanently stuck in `running`.
-Schedule::command('mymate:command-runs:reconcile')->everyMinute()->name('command-run-reconcile')->withoutOverlapping();
-
-// Command output may contain router credentials or other sensitive values. Keep the audit row but
-// enforce a bounded retention window for captured output and error text.
-Schedule::command('mymate:command-runs:prune-output')->daily()->name('command-output-prune')->withoutOverlapping();
+Schedule::call(fn () => app(PromotePendingOutages::class)())->everyMinute()->name('status-incident-promote')->withoutOverlapping();
+Schedule::call(fn () => app(ResolveMonitoringIncidents::class)())->everyMinute()->name('status-monitoring-resolve')->withoutOverlapping();
 
 // Reap silent agents. A connected agent heartbeats via the hub keepalive every ~30s; if an
 // "online" one hasn't been heard from in 90s its socket is dead (e.g. a blackholed link that

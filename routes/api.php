@@ -7,10 +7,9 @@ use App\Http\Controllers\Api\AlertTransportController;
 use App\Http\Controllers\Api\ApiTokenController;
 use App\Http\Controllers\Api\AuthController;
 use App\Http\Controllers\Api\BackupSettingController;
-use App\Http\Controllers\Api\CmrSettingController;
+use App\Http\Controllers\Api\ContactController;
 use App\Http\Controllers\Api\CommandRunController;
 use App\Http\Controllers\Api\CommandTemplateController;
-use App\Http\Controllers\Api\ContactController;
 use App\Http\Controllers\Api\CredentialController;
 use App\Http\Controllers\Api\DeviceBackupController;
 use App\Http\Controllers\Api\DeviceController;
@@ -24,7 +23,6 @@ use App\Http\Controllers\Api\GeoController;
 use App\Http\Controllers\Api\GraphController;
 use App\Http\Controllers\Api\GraphSettingController;
 use App\Http\Controllers\Api\HealthController;
-use App\Http\Controllers\Api\ImageAssetController;
 use App\Http\Controllers\Api\ImportController;
 use App\Http\Controllers\Api\InterfaceController;
 use App\Http\Controllers\Api\InterfaceSampleController;
@@ -37,22 +35,23 @@ use App\Http\Controllers\Api\MapBackgroundController;
 use App\Http\Controllers\Api\MapController;
 use App\Http\Controllers\Api\MapPlaybackController;
 use App\Http\Controllers\Api\MapShareController;
+use App\Http\Controllers\Api\NetworkStatusController;
 use App\Http\Controllers\Api\OutageController;
+use App\Http\Controllers\Api\OutageUpdateController;
 use App\Http\Controllers\Api\PasskeyController;
 use App\Http\Controllers\Api\ProbeController;
 use App\Http\Controllers\Api\PublicWallController;
 use App\Http\Controllers\Api\RouterosUpgradeController;
 use App\Http\Controllers\Api\SecuritySettingController;
-use App\Http\Controllers\Api\ScopePreviewController;
 use App\Http\Controllers\Api\SensorController;
 use App\Http\Controllers\Api\SettingController;
 use App\Http\Controllers\Api\SiteController;
-use App\Http\Controllers\Api\SiteLinkController;
 use App\Http\Controllers\Api\SsoSettingController;
 use App\Http\Controllers\Api\SubnetController;
-use App\Http\Controllers\Api\SyslogController;
 use App\Http\Controllers\Api\SystemStatusController;
-use App\Http\Controllers\Api\Tools\LookingGlassController;
+use App\Http\Controllers\Api\StatusIncidentController;
+use App\Http\Controllers\Api\StatusPageSettingsController;
+use App\Http\Controllers\Api\StatusSubscriptionController;
 use App\Http\Controllers\Api\Tools\ToolsController;
 use App\Http\Controllers\Api\TraceController;
 use App\Http\Controllers\Api\UpdateCheckController;
@@ -72,10 +71,19 @@ use Laravel\Sanctum\Http\Middleware\EnsureFrontendRequestsAreStateful;
 Route::get('health', HealthController::class)->name('health');
 
 // Public "contact sales" form (sales demo). No auth - an anonymous visitor may submit;
-// rate-limited to deter abuse. The controller 404s unless demo mode is on.
+// rate-limited to deter abuse.
 Route::post('contact', [ContactController::class, 'store'])->middleware('throttle:5,1')->name('contact');
 
-// Public wallboard (GitHub #15): an unguessable per-map share token grants a read-only,
+// Public state-level network health; aggregate-only and protected by a deployment-specific status token.
+Route::get('public/status', NetworkStatusController::class)
+    ->middleware(['throttle:60,1', 'status-token'])->name('public.status');
+
+Route::post('public/status-subscriptions', [StatusSubscriptionController::class, 'store'])->middleware('throttle:5,1')->name('public.status-subscriptions.store');
+Route::get('public/status-subscriptions/verify/{token}', [StatusSubscriptionController::class, 'verify'])->middleware('throttle:20,1')->name('public.status-subscriptions.verify');
+Route::get('public/status-subscriptions/unsubscribe/{token}', [StatusSubscriptionController::class, 'unsubscribe'])->middleware('throttle:20,1')->name('public.status-subscriptions.unsubscribe');
+Route::get('public/status-subscriptions/manage/{token}', [StatusSubscriptionController::class, 'manage'])->middleware('throttle:20,1')->name('public.status-subscriptions.manage');
+Route::post('public/status-subscriptions/manage/{token}', [StatusSubscriptionController::class, 'updatePreferences'])->middleware('throttle:10,1')->name('public.status-subscriptions.manage.update');
+
 // no-login view of one map. Token-gated, read-only, and rate-limited. The payload is a
 // whitelist - no addresses or credentials cross this boundary (see PublicWallController).
 // No Sanctum stateful layer here: these never need a session, and inside a third-party iframe the
@@ -91,7 +99,6 @@ Route::middleware('throttle:120,1')->withoutMiddleware(EnsureFrontendRequestsAre
         Route::get('links', [PublicWallController::class, 'links'])->name('public.wall.links');
         Route::get('map-config', [PublicWallController::class, 'mapConfig'])->name('public.wall.map-config');
         Route::get('background', [PublicWallController::class, 'background'])->name('public.wall.background');
-        Route::get('images/{imageAsset}', [PublicWallController::class, 'image'])->name('public.wall.image');
     });
 
 // Login/logout live on the web group (session + CSRF) - see routes/web.php.
@@ -112,14 +119,15 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
         Route::post('verify', [PasskeyController::class, 'verify'])->name('passkeys.verify');
         Route::get('/', [PasskeyController::class, 'index'])->name('passkeys.index');
         Route::delete('{passkey}', [PasskeyController::class, 'destroy'])->whereNumber('passkey')->name('passkeys.destroy');
-        Route::post('recovery-codes', [PasskeyController::class, 'recoveryCodes'])->name('passkeys.recovery-codes');
-        Route::post('recover', [PasskeyController::class, 'recover'])->name('passkeys.recover'); // own limiter, see the controller
     });
 
     // Authentication policy (admin): the mandatory-passkey toggle + affected-operator count.
     Route::middleware('admin')->group(function (): void {
         Route::get('settings/security', [SecuritySettingController::class, 'show'])->name('settings.security.show');
         Route::put('settings/security', [SecuritySettingController::class, 'update'])->name('settings.security.update');
+        Route::get('settings/status-page', [StatusPageSettingsController::class, 'show'])->name('settings.status-page.show');
+        Route::put('settings/status-page', [StatusPageSettingsController::class, 'update'])->name('settings.status-page.update');
+        Route::post('settings/status-page/branding', [StatusPageSettingsController::class, 'upload'])->middleware('throttle:10,1')->name('settings.status-page.branding');
         // Origins allowed to embed the public wallboard in an iframe (GitHub #15).
         Route::get('settings/wall-embed', [WallEmbedSettingController::class, 'show'])->name('settings.wall-embed.show');
         Route::put('settings/wall-embed', [WallEmbedSettingController::class, 'update'])->name('settings.wall-embed.update');
@@ -134,7 +142,7 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
         ->middleware('throttle:20,1')->name('update-check');
     // Geo overlay: tile config + a server-side geocoder proxy (GitHub #11).
     Route::get('map-config', [GeoController::class, 'config'])->name('map.config');
-    // Compact placed-device feed for the geo map (id/name/address/type/status/site/coords only).
+    // Compact placed-device feed for the geo map (id/name/status/site/coords only).
     Route::get('geo/devices', [GeoController::class, 'devices'])->name('geo.devices');
     // Site-to-site backhaul links (coordinate pairs) for the geo map.
     Route::get('geo/backhauls', [GeoController::class, 'backhauls'])->name('geo.backhauls');
@@ -163,8 +171,6 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
         Route::post('users', [UserController::class, 'store'])->name('users.store');
         Route::put('users/{user}', [UserController::class, 'update'])->name('users.update');
         Route::delete('users/{user}', [UserController::class, 'destroy'])->name('users.destroy');
-        // An operator who has lost their passkeys: remove them so they can set up new ones.
-        Route::post('users/{user}/passkeys/reset', [UserController::class, 'resetPasskeys'])->name('users.passkeys.reset');
     });
 
     // Operator groups (GitHub #28). Admin-only end to end, reads included - membership and the
@@ -204,7 +210,6 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
         ->middleware('throttle:30,1')->name('devices.bulk-update');
     // Up/down/unknown tallies for the header (GitHub #22). Also before the resource.
     Route::get('devices/stats', [DeviceController::class, 'stats'])->name('devices.stats');
-    Route::get('devices/versions', [DeviceController::class, 'versions'])->name('devices.versions');
     Route::apiResource('devices', DeviceController::class);
 
     // A device's interfaces (link binder picks each end from these).
@@ -219,10 +224,8 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
 
     // Device config backups - control plane for the Rusted engine.
     // Config (opt-in + driver) and "back up now" are writes (admin-only via the group);
-    // history + the version list are read-through proxies any operator can view; the config text
-    // itself (latest, an old version, a diff) is admin-only, since a device config can carry
-    // secrets (v6 exports, community strings, hashes). `run` is rate-limited (each hit SSHes to the
-    // device via Rusted).
+    // history + latest-config are read-through proxies any operator can view. `run` is
+    // rate-limited (each hit SSHes to the device via Rusted).
     Route::put('devices/{device}/backup-config', [DeviceBackupController::class, 'config'])
         ->name('devices.backup.config');
     Route::post('devices/{device}/backups', [DeviceBackupController::class, 'run'])
@@ -232,17 +235,15 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
         ->middleware('throttle:6,1')->name('devices.provision-ssh-key');
     Route::get('devices/{device}/backups', [DeviceBackupController::class, 'history'])
         ->name('devices.backups.history');
+    Route::get('devices/{device}/backups/latest', [DeviceBackupController::class, 'latest'])
+        ->name('devices.backups.latest');
     // Git-backed version history + view an old version + diff between versions.
     Route::get('devices/{device}/backups/versions', [DeviceBackupController::class, 'versions'])
         ->name('devices.backups.versions');
-    Route::middleware('admin')->group(function (): void {
-        Route::get('devices/{device}/backups/latest', [DeviceBackupController::class, 'latest'])
-            ->name('devices.backups.latest');
-        Route::get('devices/{device}/backups/config', [DeviceBackupController::class, 'configAt'])
-            ->name('devices.backups.config-at');
-        Route::get('devices/{device}/backups/diff', [DeviceBackupController::class, 'diff'])
-            ->name('devices.backups.diff');
-    });
+    Route::get('devices/{device}/backups/config', [DeviceBackupController::class, 'configAt'])
+        ->name('devices.backups.config-at');
+    Route::get('devices/{device}/backups/diff', [DeviceBackupController::class, 'diff'])
+        ->name('devices.backups.diff');
 
     // Admin-only SSH command runs. Each selected device receives its own queued job;
     // results live briefly in the same ToolRun cache used by diagnostics.
@@ -255,11 +256,10 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
     Route::delete('command-templates/{commandTemplate}', [CommandTemplateController::class, 'destroy'])
         ->middleware('admin')->name('command-templates.destroy');
     Route::post('command-runs', [CommandRunController::class, 'start'])
-        ->middleware(['admin', 'throttle:10,1'])->name('command-runs.start');
-    Route::get('command-runs/{runId}', [CommandRunController::class, 'show'])
-        ->middleware('admin')->name('command-runs.show');
+        ->middleware('throttle:10,1')->name('command-runs.start');
+    Route::get('command-runs/{runId}', [CommandRunController::class, 'show'])->name('command-runs.show');
     Route::delete('command-runs/{runId}', [CommandRunController::class, 'stop'])
-        ->middleware(['admin', 'throttle:20,1'])->name('command-runs.stop');
+        ->middleware('throttle:20,1')->name('command-runs.stop');
 
     // Recent history: a bucketed util/bps series for one interface, or the
     // whole device's total throughput (bps summed across its interfaces).
@@ -292,18 +292,9 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
         Route::post('sweep', 'startSweep')->middleware('throttle:30,1')->name('tools.sweep.start');
         Route::post('portscan', 'startPortScan')->middleware('throttle:30,1')->name('tools.portscan.start');
         Route::post('bgp', 'bgp')->middleware('throttle:60,1')->name('tools.bgp');
-        // FR-44: quick synchronous lookups, like bgp.
-        Route::post('dns', 'dns')->middleware('throttle:30,1')->name('tools.dns');
-        Route::post('whois', 'whois')->middleware('throttle:30,1')->name('tools.whois');
-        Route::post('ntp', 'ntp')->middleware('throttle:30,1')->name('tools.ntp');
         Route::get('runs/{runId}', 'show')->name('tools.show');
         Route::delete('runs/{runId}', 'stop')->name('tools.stop');
     });
-    // Router looking glass (FR-45): commands run on an opted-in MikroTik, polled at tools.show.
-    // Operator actions (tools.*); opening a router to it is an admin write (devices.*).
-    Route::get('tools/looking-glass/routers', [LookingGlassController::class, 'routers'])->name('tools.looking-glass.routers');
-    Route::post('tools/looking-glass', [LookingGlassController::class, 'start'])->middleware('throttle:20,1')->name('tools.looking-glass.start');
-    Route::put('devices/{device}/looking-glass', [LookingGlassController::class, 'setRouter'])->name('devices.looking-glass.update');
     // Device model icon (MikroTik product photo, fetched + cached on first sighting).
     // Same photo keyed by model, so a map full of one model shares one cached URL (GitHub #22).
     Route::get('device-icons', [DeviceIconController::class, 'byModel'])->name('devices.icon-by-model');
@@ -358,19 +349,12 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
     // Topology links (interface-to-interface). Update re-binds either end.
     Route::apiResource('links', LinkController::class)->only(['index', 'store', 'update', 'destroy']);
 
-    // Site-to-site backhauls: bind an end / set the intended role, and the two-direction
-    // throughput series behind the geo map's hover + click drill-down (GitHub #94).
-    Route::patch('site-links/{siteLink}', [SiteLinkController::class, 'update'])->name('site-links.update');
-    Route::get('site-links/{siteLink}/throughput', [SiteLinkController::class, 'throughput'])->name('site-links.throughput');
-
     // Multiple maps: tree + per-map device placements/positions + inter-map links.
     Route::apiResource('maps', MapController::class)->only(['index', 'show', 'store', 'update', 'destroy']);
     Route::patch('maps/{map}/positions/{device}', [MapController::class, 'savePosition'])->name('maps.positions.save');
     // Bulk: every node moved in one gesture (group drag, Tidy) lands in one transaction (GitHub #44).
     Route::patch('maps/{map}/positions', [MapController::class, 'savePositions'])->name('maps.positions.save-many');
     Route::patch('maps/{map}/links/{link}/position', [MapController::class, 'saveLinkPosition'])->name('maps.links.position');
-    // Forget a portal's saved spot, so it's drawn next to its device again and follows it.
-    Route::delete('maps/{map}/links/{link}/position', [MapController::class, 'resetLinkPosition'])->name('maps.links.position.reset');
     // Every device placed on this map, full rows - what the canvas and inspector draw (GitHub #22).
     Route::get('maps/{map}/devices', [MapController::class, 'devices'])->name('maps.devices.index');
     // Historical playback for the geo map (GitHub #22): frames of link bps + device status/rtt.
@@ -394,13 +378,9 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
     Route::post('maps/{map}/notes', [MapController::class, 'storeMapNote'])->name('maps.notes.store');
     Route::patch('maps/{map}/notes/{mapNote}', [MapController::class, 'updateMapNote'])->name('maps.notes.update');
     Route::delete('maps/{map}/notes/{mapNote}', [MapController::class, 'destroyMapNote'])->name('maps.notes.destroy');
-    Route::post('maps/{map}/images', [MapController::class, 'storeMapImage'])->name('maps.images.store');
-    Route::patch('maps/{map}/images/{mapImage}', [MapController::class, 'updateMapImage'])->name('maps.images.update');
-    Route::delete('maps/{map}/images/{mapImage}', [MapController::class, 'destroyMapImage'])->name('maps.images.destroy');
-    // Public read-only wallboard share links (GitHub #15). Admin-only end to end, reads included:
-    // each listed URL carries its token, and a token is a no-login view of the map that anyone
-    // can pass on, so a read-only operator mustn't be able to hand one out.
-    Route::get('maps/{map}/shares', [MapShareController::class, 'index'])->middleware('admin')->name('maps.shares.index');
+    // Public read-only wallboard share links (GitHub #15). Listing is read; minting/revoking are
+    // writes, so RestrictWritesToAdmins keeps them admin-only like the rest of the map API.
+    Route::get('maps/{map}/shares', [MapShareController::class, 'index'])->name('maps.shares.index');
     Route::post('maps/{map}/shares', [MapShareController::class, 'store'])->name('maps.shares.store');
     Route::patch('maps/{map}/shares/{share}', [MapShareController::class, 'update'])->name('maps.shares.update');
     Route::delete('maps/{map}/shares/{share}', [MapShareController::class, 'destroy'])->name('maps.shares.destroy');
@@ -415,32 +395,17 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
         Route::delete('maps/{map}/background', [MapBackgroundController::class, 'destroy'])->name('maps.background.destroy');
     });
 
-    // Image library (GitHub #53): device icons and pictures placed on maps. Named under maps.* so a
-    // restricted operator's map still draws them; changing the library is admin-only.
-    Route::get('image-assets', [ImageAssetController::class, 'index'])->name('maps.image-assets.index');
-    Route::get('image-assets/{imageAsset}/file', [ImageAssetController::class, 'file'])->name('maps.image-assets.file');
-    Route::middleware('admin')->group(function (): void {
-        Route::post('image-assets', [ImageAssetController::class, 'store'])
-            ->middleware('throttle:30,1')->name('maps.image-assets.store');
-        Route::delete('image-assets/{imageAsset}', [ImageAssetController::class, 'destroy'])->name('maps.image-assets.destroy');
-    });
-
+    Route::get('status-incidents', [StatusIncidentController::class, 'index'])->name('status-incidents.index');
+    Route::patch('status-incidents/{statusIncident}', [StatusIncidentController::class, 'update'])->name('status-incidents.update');
+    Route::post('status-incidents/{statusIncident}/acknowledge', [StatusIncidentController::class, 'acknowledge'])->middleware('throttle:30,1')->name('status-incidents.acknowledge');
+    Route::post('status-incidents/{statusIncident}/suppress', [StatusIncidentController::class, 'suppress'])->middleware(['admin', 'throttle:30,1'])->name('status-incidents.suppress');
+    Route::post('status-incidents/{statusIncident}/restore-public', [StatusIncidentController::class, 'restore'])->middleware(['admin', 'throttle:30,1'])->name('status-incidents.restore-public');
+    Route::get('status-incidents/{statusIncident}/updates', [StatusIncidentController::class, 'updates'])->name('status-incidents.updates.index');
+    Route::post('status-incidents/{statusIncident}/updates', [StatusIncidentController::class, 'storeUpdate'])->middleware('throttle:30,1')->name('status-incidents.updates.store');
     // Outage timeline - ?device_id= , ?state=open|closed.
     Route::get('outages', [OutageController::class, 'index'])->name('outages.index');
-    Route::get('outages/histogram', [OutageController::class, 'histogram'])->name('outages.histogram');
-
-    // Received syslog (FR-41). Not open to restricted operators (RestrictedAccess); assigning a
-    // sender is a write, so admin-only (RestrictWritesToAdmins).
-    Route::get('syslog', [SyslogController::class, 'index'])->name('syslog.index');
-    Route::get('syslog/status', [SyslogController::class, 'status'])->name('syslog.status');
-    Route::get('syslog/sources', [SyslogController::class, 'sources'])->name('syslog.sources.index');
-    Route::patch('syslog/sources/{source}', [SyslogController::class, 'updateSource'])->name('syslog.sources.update');
-    // Automatic syslog setup on MikroTik devices (FR-43): settings, and the per-device / bulk action.
-    Route::get('syslog/settings', [SyslogController::class, 'settings'])->name('syslog.settings.show');
-    Route::put('syslog/settings', [SyslogController::class, 'updateSettings'])->name('syslog.settings.update');
-    Route::post('syslog/setup', [SyslogController::class, 'setup'])->middleware('throttle:30,1')->name('syslog.setup');
-    // Syslog alert rules (FR-42): try a pattern on recent messages before saving the policy.
-    Route::post('syslog/rule-test', [SyslogController::class, 'testRule'])->middleware('throttle:30,1')->name('syslog.rule-test');
+    Route::get('outages/{outage}/updates', [OutageUpdateController::class, 'index'])->name('outages.updates.index');
+    Route::post('outages/{outage}/updates', [OutageUpdateController::class, 'store'])->middleware('throttle:30,1')->name('outages.updates.store');
 
     // MikroTik "The Dude" import (FR-Dude): upload a dude.db, then poll the run for
     // live stage/percent/ETA; cancel stops it cleanly.
@@ -476,21 +441,11 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
         ->middleware('throttle:6,1')->name('backups.run-all');
     Route::post('settings/backup/test', [BackupSettingController::class, 'test'])
         ->middleware('throttle:6,1')->name('settings.backup.test');
-    // CMR controller (cmr-ctrl sidecar): URL/token + on/off, the fingerprint devices pin, and a
-    // reachability check. Admin-only, reads included: it carries the controller's details.
-    Route::middleware('admin')->group(function (): void {
-        Route::get('settings/cmr', [CmrSettingController::class, 'show'])->name('settings.cmr.show');
-        Route::put('settings/cmr', [CmrSettingController::class, 'update'])->name('settings.cmr.update');
-        Route::post('settings/cmr/test', [CmrSettingController::class, 'test'])
-            ->middleware('throttle:6,1')->name('settings.cmr.test');
-    });
     Route::apiResource('credentials', CredentialController::class)->only(['index', 'store', 'update', 'destroy']);
 
     // Remote agents (probes): list is readable by any operator; enrol/delete are admin-only
     // (RestrictWritesToAdmins). Enrolment returns the token once.
     Route::apiResource('agents', AgentController::class)->only(['index', 'store', 'destroy']);
-    Route::post('agents/{agent}/upgrade', [AgentController::class, 'upgrade'])
-        ->middleware(['admin', 'throttle:20,1'])->name('agents.upgrade');
 
     // Alerting: policies, transports (test-send is rate-limited), event log.
     Route::apiResource('alert-policies', AlertPolicyController::class)->only(['index', 'store', 'update', 'destroy']);
@@ -498,10 +453,6 @@ Route::middleware(['auth:sanctum', EnsureAccountActive::class, EnsurePasskeyVeri
     // Maintenance windows: scheduled alert suppression for planned work.
     Route::apiResource('maintenance-windows', MaintenanceWindowController::class)
         ->only(['index', 'store', 'update', 'destroy']);
-    // How many devices a targeting scope covers (the scope editor's "Matches N devices"). A POST,
-    // so admin-only like the editors that use it; nothing is saved.
-    Route::post('scopes/preview', ScopePreviewController::class)
-        ->middleware('throttle:120,1')->name('scopes.preview');
     // Custom SNMP sensors (user-defined OIDs). `test` reads an OID against a chosen device
     // without saving, so it sits before the resource routes and is throttled like probes.test.
     Route::post('sensors/test', [SensorController::class, 'test'])
