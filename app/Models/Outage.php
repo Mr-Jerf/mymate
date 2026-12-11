@@ -28,4 +28,9 @@ class Outage extends Model
     {
         return $this->belongsTo(Device::class);
     }
+
+    public function incident(): BelongsTo
+    {
+        return $this->belongsTo(StatusIncident::class, 'status_incident_id');
+    }
 }
